@@ -153,6 +153,7 @@ jobs:
       if: env.UPLOAD_RELEASE == 'true' && !cancelled()
       run: |
         FMT="${{ matrix.pkg_format }}"
+        export FMT
         mkdir -p /tmp/release_files
         cd openwrt/bin/targets/*/*
 
@@ -190,7 +191,8 @@ jobs:
       id: tag
       if: env.UPLOAD_RELEASE == 'true' && !cancelled()
       run: |
-        echo "release_tag=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
+        # 两个 matrix job 必须落到同一个 Release：tag 用 run_number 保证同一次构建唯一且一致
+        echo "release_tag=$(date +"%Y.%m.%d")-r${{ github.run_number }}" >> $GITHUB_OUTPUT
         echo "status=success" >> $GITHUB_OUTPUT
 
     - name: Upload to Release (${{ matrix.pkg_format }})
