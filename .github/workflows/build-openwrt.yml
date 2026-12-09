@@ -91,7 +91,7 @@ jobs:
         [ -e $FEEDS_CONF ] && mv $FEEDS_CONF openwrt/feeds.conf.default
         chmod +x $DIY_P1_SH
         cd openwrt
-        $GITHUB_WORKSPACE/$DIY_P1_SH
+        bash $GITHUB_WORKSPACE/$DIY_P1_SH
         echo "---- feeds.conf.default ----"
         cat feeds.conf.default
 
@@ -113,7 +113,7 @@ jobs:
           echo "IPK mode: default opkg"
         fi
         chmod +x $GITHUB_WORKSPACE/$DIY_P2_SH
-        $GITHUB_WORKSPACE/$DIY_P2_SH
+        bash $GITHUB_WORKSPACE/$DIY_P2_SH
 
     - name: SSH connection to Actions
       uses: P3TERX/ssh2actions@v1.0.0
