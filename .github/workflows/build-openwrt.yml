@@ -161,7 +161,7 @@ jobs:
         find . -maxdepth 1 -type f \( \
           -name "*.bin" -o -name "*.img" -o -name "*.gz" -o -name "*.zst" -o \
           -name "*.itb" -o -name "*.dtb" -o -name "*.manifest" -o -name "*.sha256" -o -name "*.sha512" \
-        ) -exec sh -c 'for f; do cp "$f" "/tmp/release_files/$(basename "$f" | sed "s/\.[^.]*$//")-$FMT.$(basename "$f" | sed "s/.*\.//")"; done' sh {} +
+        \) -exec sh -c 'for f; do cp "$f" "/tmp/release_files/$(basename "$f" | sed "s/\.[^.]*$//")-$FMT.$(basename "$f" | sed "s/.*\.//")"; done' sh {} +
 
         [ -f version.date ] && cp version.date "/tmp/release_files/version.date-$FMT" || true
         [ -f version.info ] && cp version.info "/tmp/release_files/version.info-$FMT" || true
