@@ -5,10 +5,10 @@
 # See /LICENSE for more information.
 #
 # https://github.com/P3TERX/Actions-OpenWrt
-# Description: Build OpenWrt using GitHub Actions
+# Description: Build ImmortalWrt (Xiaomi R3G) with ADB Kit - ipk + apk
 #
 
-name: Build OpenWrt
+name: Build OpenWrt (ipk + apk)
 
 on:
   repository_dispatch:
@@ -31,7 +31,7 @@ env:
   REPO_URL: https://github.com/immortalwrt/immortalwrt
   REPO_BRANCH: openwrt-24.10
   FEEDS_CONF: feeds.conf.default
-  CONFIG_FILE: .config
+  CONFIG_FILE: .config.minimal
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
   UPLOAD_RELEASE: true
@@ -43,6 +43,11 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # ipk = 默认 opkg；apk = USE_APK（需 DEVEL+BROKEN， ImmortalWrt 24.10 标记为 BROKEN）
+        pkg_format: [ipk, apk]
 
     steps:
     - name: Checkout
@@ -75,13 +80,11 @@ jobs:
         git clone $REPO_URL -b $REPO_BRANCH openwrt
         ln -sf /workdir/openwrt $GITHUB_WORKSPACE/openwrt
 
-    - name: Prepare custom feeds sources
+    - name: Prepare custom feed sources
       run: |
-        # 云端独立 clone 三个 src-link 依赖源（diy-part1.sh 引用 $CUSTOM_FEED_DIR）
-        mkdir -p "$CUSTOM_FEED_DIR/adbkit-feed" "$CUSTOM_FEED_DIR/harbor-feed"
+        # 只 clone ADB Kit 一个自定义源（刻意不引入 harbor-file / easytier）
+        mkdir -p "$CUSTOM_FEED_DIR/adbkit-feed"
         git clone --depth 1 https://github.com/xinruoyusixian/luci-app-adbkit.git "$CUSTOM_FEED_DIR/adbkit-feed/luci-app-adbkit"
-        git clone --depth 1 https://github.com/destan19/luci-app-harbor-file.git "$CUSTOM_FEED_DIR/harbor-feed/luci-app-harbor-file"
-        git clone --depth 1 https://github.com/EasyTier/luci-app-easytier.git "$CUSTOM_FEED_DIR/easytier-feed"
 
     - name: Load custom feeds
       run: |
@@ -89,40 +92,9 @@ jobs:
         chmod +x $DIY_P1_SH
         cd openwrt
         $GITHUB_WORKSPACE/$DIY_P1_SH
+        echo "---- feeds.conf.default ----"
+        cat feeds.conf.default
 
-
-    #debug
-    - name: Debug feeds.conf.default
-      if: always()
-      run: |
-        cd openwrt
-        echo "---- feeds.conf.default (sed -n '1,200p' | cat -A) ----"
-        sed -n '1,200p' feeds.conf.default | cat -A || true
-        echo "---- hexdump ----"
-        hexdump -C feeds.conf.default | sed -n '1,12p' || true
-        
-    - name: Save feeds.conf.default for artifact
-      if: always()
-      run: |
-        if [ -f openwrt/feeds.conf.default ]; then
-          mkdir -p /tmp/artifacts
-          cp openwrt/feeds.conf.default /tmp/artifacts/feeds.conf.default
-          echo "----- feeds.conf.default (cat -A) -----"
-          sed -n '1,200p' openwrt/feeds.conf.default | cat -A || true
-          echo "----- hexdump -----"
-          hexdump -C openwrt/feeds.conf.default | sed -n '1,40p' || true
-        else
-          mkdir -p /tmp/artifacts
-          echo "NO_FEEDS_CONF" > /tmp/artifacts/feeds.conf.default_missing
-          echo "openwrt/feeds.conf.default not found"
-        fi
-    
-    - name: Upload feeds.conf.default artifact
-      if: always()
-      uses: actions/upload-artifact@main
-      with:
-        name: feeds-conf-debug
-        path: /tmp/artifacts        
     - name: Update feeds
       run: cd openwrt && ./scripts/feeds update -a
 
@@ -131,14 +103,21 @@ jobs:
 
     - name: Load custom configuration
       run: |
-        [ -e $CONFIG_FILE ] && mv $CONFIG_FILE openwrt/.config
-        chmod +x $DIY_P2_SH
+        [ -e $CONFIG_FILE ] && cp $CONFIG_FILE openwrt/.config
         cd openwrt
+        if [ "${{ matrix.pkg_format }}" = "apk" ]; then
+          # ImmortalWrt 24.10 的 USE_APK 标记 BROKEN，需 DEVEL + BROKEN 同时打开（本地 defconfig 已验证可行）
+          printf '\nCONFIG_DEVEL=y\nCONFIG_BROKEN=y\nCONFIG_USE_APK=y\n' >> .config
+          echo "APK mode: injected DEVEL/BROKEN/USE_APK"
+        else
+          echo "IPK mode: default opkg"
+        fi
+        chmod +x $GITHUB_WORKSPACE/$DIY_P2_SH
         $GITHUB_WORKSPACE/$DIY_P2_SH
 
     - name: SSH connection to Actions
       uses: P3TERX/ssh2actions@v1.0.0
-      if: (github.event.inputs.ssh == 'true' && github.event.inputs.ssh  != 'false') || contains(github.event.action, 'ssh')
+      if: (github.event.inputs.ssh == 'true' && github.event.inputs.ssh != 'false') || contains(github.event.action, 'ssh')
       env:
         TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -148,6 +127,8 @@ jobs:
       run: |
         cd openwrt
         make defconfig
+        echo "---- pkg format check ----"
+        grep -E '^CONFIG_USE_APK|^CONFIG_PACKAGE_opkg|^CONFIG_PACKAGE_adbkit|^CONFIG_PACKAGE_luci-app-adbkit' .config || true
         make download -j8
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
@@ -156,7 +137,7 @@ jobs:
       id: compile
       run: |
         cd openwrt
-        echo -e "$(nproc) thread compile"
+        echo -e "$(nproc) thread compile (${{ matrix.pkg_format }})"
         make -j$(nproc) || make -j1 || make -j1 V=s
         echo "status=success" >> $GITHUB_OUTPUT
         grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
@@ -167,70 +148,43 @@ jobs:
       if: (!cancelled())
       run: df -hT
 
-    # ========== 步骤1: 上传打包的固件到 Artifacts（保持原样） ==========
-    - name: Organize files for Artifacts (packaged)
-      id: organize_artifacts
-      if: env.UPLOAD_FIRMWARE == 'true' && !cancelled()
-      run: |
-        cd openwrt/bin/targets/*/*
-        # 删除packages目录以减小体积
-        rm -rf packages
-        echo "FIRMWARE_ARTIFACTS=$PWD" >> $GITHUB_ENV
-        echo "status=success" >> $GITHUB_OUTPUT
-
-    - name: Upload packaged firmware to Artifacts
-      uses: actions/upload-artifact@main
-      if: steps.organize_artifacts.outputs.status == 'success' && !cancelled()
-      with:
-        name: OpenWrt_firmware_packaged${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
-        path: ${{ env.FIRMWARE_ARTIFACTS }}
-
-    # ========== 步骤2: 准备未打包的固件文件用于 Releases ==========
-    - name: Prepare individual firmware files for Releases
+    - name: Prepare release assets (${{ matrix.pkg_format }})
       id: prepare_release
       if: env.UPLOAD_RELEASE == 'true' && !cancelled()
       run: |
-        cd openwrt/bin/targets/*/*
-        
-        # 创建临时目录存放未打包的固件
+        FMT="${{ matrix.pkg_format }}"
         mkdir -p /tmp/release_files
-        
-        # 复制所有固件文件（不打包），排除packages目录
-        # 只复制常见的固件文件类型
-        find . -maxdepth 1 -type f \( \
-          -name "*.bin" -o \
-          -name "*.img" -o \
-          -name "*.gz" -o \
-          -name "*.zst" -o \
-          -name "*.tar" -o \
-          -name "*.itb" -o \
-          -name "*.elf" -o \
-          -name "*.kernel" -o \
-          -name "*.rootfs" -o \
-          -name "*.dtb" -o \
-          -name "*.manifest" -o \
-          -name "*.sha256" -o \
-          -name "*.sha512" \) -exec cp {} /tmp/release_files/ \;
-        
-        # 同时复制版本信息文件
-        [ -f version.date ] && cp version.date /tmp/release_files/ || true
-        [ -f version.info ] && cp version.info /tmp/release_files/ || true
+        cd openwrt/bin/targets/*/*
 
-        # 打包全部 ipk/apk 软件包（编译产物在 bin/packages 与 bin/targets/*/packages）
+        # 固件文件（按格式加后缀，避免 ipk/apk 两次构建互相覆盖）
+        find . -maxdepth 1 -type f \( \
+          -name "*.bin" -o -name "*.img" -o -name "*.gz" -o -name "*.zst" -o \
+          -name "*.itb" -o -name "*.dtb" -o -name "*.manifest" -o -name "*.sha256" -o -name "*.sha512" \
+        ) -exec sh -c 'for f; do cp "$f" "/tmp/release_files/$(basename "$f" | sed "s/\.[^.]*$//")-$FMT.$(basename "$f" | sed "s/.*\.//")"; done' sh {} +
+
+        [ -f version.date ] && cp version.date "/tmp/release_files/version.date-$FMT" || true
+        [ -f version.info ] && cp version.info "/tmp/release_files/version.info-$FMT" || true
+
+        # 全部软件包打包（ipk 构建收 *.ipk，apk 构建收 *.apk）
         cd $GITHUB_WORKSPACE
-        PKG_TAR="/tmp/release_files/all-packages-$(date +%Y%m%d).tar.gz"
-        find openwrt/bin -type f \( -name '*.ipk' -o -name '*.apk' \) -print0 2>/dev/null \
+        EXT="$FMT"
+        PKG_TAR="/tmp/release_files/all-packages-$FMT-$(date +%Y%m%d).tar.gz"
+        find openwrt/bin -type f -name "*.$EXT" -print0 2>/dev/null \
           | tar --null -T - -czf "$PKG_TAR" 2>/dev/null || true
-        # 单独再放一份 adbkit 包，方便直接下载安装
-        find openwrt/bin -type f -name 'luci-app-adbkit*.ipk' -exec cp {} /tmp/release_files/ \; 2>/dev/null || true
-        find openwrt/bin -type f -name 'luci-app-adbkit*.apk' -exec cp {} /tmp/release_files/ \; 2>/dev/null || true
-        
-        echo "RELEASE_FILES=/tmp/release_files" >> $GITHUB_ENV
+        # 单独放一份 adbkit 包，方便直接下载安装
+        find openwrt/bin -type f -name "luci-app-adbkit*.$EXT" -exec cp {} /tmp/release_files/ \; 2>/dev/null || true
+
+        echo "RELEASE_DIR=/tmp/release_files" >> $GITHUB_ENV
         echo "status=success" >> $GITHUB_OUTPUT
-        
-        # 列出所有文件用于调试
-        echo "Files prepared for release:"
+        echo "---- prepared assets ($FMT) ----"
         ls -lh /tmp/release_files/
+
+    - name: Upload artifacts (${{ matrix.pkg_format }})
+      uses: actions/upload-artifact@main
+      if: steps.prepare_release.outputs.status == 'success' && !cancelled()
+      with:
+        name: release-assets-${{ matrix.pkg_format }}
+        path: /tmp/release_files/*
 
     - name: Generate release tag
       id: tag
@@ -239,14 +193,14 @@ jobs:
         echo "release_tag=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
         echo "status=success" >> $GITHUB_OUTPUT
 
-    - name: Upload individual firmware files to Release
+    - name: Upload to Release (${{ matrix.pkg_format }})
       uses: softprops/action-gh-release@v1
       if: steps.tag.outputs.status == 'success' && !cancelled()
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
         tag_name: ${{ steps.tag.outputs.release_tag }}
-        files: ${{ env.RELEASE_FILES }}/*
+        files: /tmp/release_files/*
         generate_release_notes: true
         prerelease: false
         draft: false
@@ -256,12 +210,3 @@ jobs:
       with:
         retain_days: 1
         keep_minimum_runs: 3
-
-    - name: Remove old Releases
-      uses: dev-drprasad/delete-older-releases@v0.1.0
-      if: env.UPLOAD_RELEASE == 'true' && !cancelled()
-      with:
-        keep_latest: 3
-        delete_tags: true
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
