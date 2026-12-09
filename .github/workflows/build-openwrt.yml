@@ -37,6 +37,8 @@ env:
   UPLOAD_RELEASE: true
   UPLOAD_FIRMWARE: true
   TZ: Asia/Shanghai
+  # 自定义 feed 源码根目录（云端 runner 上由本 workflow 预置，diy-part1.sh 会读取）
+  CUSTOM_FEED_DIR: ${{ github.workspace }}/custom-feeds
 
 jobs:
   build:
@@ -72,6 +74,14 @@ jobs:
         df -hT $PWD
         git clone $REPO_URL -b $REPO_BRANCH openwrt
         ln -sf /workdir/openwrt $GITHUB_WORKSPACE/openwrt
+
+    - name: Prepare custom feeds sources
+      run: |
+        # 云端独立 clone 三个 src-link 依赖源（diy-part1.sh 引用 $CUSTOM_FEED_DIR）
+        mkdir -p "$CUSTOM_FEED_DIR/adbkit-feed" "$CUSTOM_FEED_DIR/harbor-feed"
+        git clone --depth 1 https://github.com/xinruoyusixian/luci-app-adbkit.git "$CUSTOM_FEED_DIR/adbkit-feed/luci-app-adbkit"
+        git clone --depth 1 https://github.com/destan19/luci-app-harbor-file.git "$CUSTOM_FEED_DIR/harbor-feed/luci-app-harbor-file"
+        git clone --depth 1 https://github.com/EasyTier/luci-app-easytier.git "$CUSTOM_FEED_DIR/easytier-feed"
 
     - name: Load custom feeds
       run: |
@@ -205,6 +215,15 @@ jobs:
         # 同时复制版本信息文件
         [ -f version.date ] && cp version.date /tmp/release_files/ || true
         [ -f version.info ] && cp version.info /tmp/release_files/ || true
+
+        # 打包全部 ipk/apk 软件包（编译产物在 bin/packages 与 bin/targets/*/packages）
+        cd $GITHUB_WORKSPACE
+        PKG_TAR="/tmp/release_files/all-packages-$(date +%Y%m%d).tar.gz"
+        find openwrt/bin -type f \( -name '*.ipk' -o -name '*.apk' \) -print0 2>/dev/null \
+          | tar --null -T - -czf "$PKG_TAR" 2>/dev/null || true
+        # 单独再放一份 adbkit 包，方便直接下载安装
+        find openwrt/bin -type f -name 'luci-app-adbkit*.ipk' -exec cp {} /tmp/release_files/ \; 2>/dev/null || true
+        find openwrt/bin -type f -name 'luci-app-adbkit*.apk' -exec cp {} /tmp/release_files/ \; 2>/dev/null || true
         
         echo "RELEASE_FILES=/tmp/release_files" >> $GITHUB_ENV
         echo "status=success" >> $GITHUB_OUTPUT
